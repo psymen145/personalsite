@@ -1,11 +1,11 @@
 // First-person 3D interior of the brownstone.
-// Everything is built from boxes and procedurally drawn canvas textures, so
-// there are no model files to load. Units are metres; y is up and the front
-// door is at +z, looking down the hall toward -z.
+// The rooms combine procedural geometry, canvas textures and local WebP maps.
+// Units are metres. The front door is at +z, looking down the hall toward -z.
 
 import * as THREE from '../vendor/three/three.module.min.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const UP = V(0, 1, 0);
 
 const BASEMENT_Y = -20;
@@ -130,9 +130,32 @@ function slab(parent, x0, x1, y0, y1, z0, z1, m, o = {}) {
   return mesh;
 }
 
+// Project a subdivided box onto a smaller core with a rounded outer shell.
+// Shared normals at the six seams keep highlights continuous across cushions.
+function roundedBox(size, radius) {
+  const geo = new THREE.BoxGeometry(...size, 7, 7, 7);
+  const { position, normal } = geo.attributes;
+  const core = V(...size).multiplyScalar(0.5).subScalar(radius);
+  const min = core.clone().negate();
+  const p = V(), q = V(), scale = V(2 * radius, 2 * radius, 2 * radius).divide(V(...size));
+  for (let i = 0; i < position.count; i++) {
+    p.fromBufferAttribute(position, i);
+    // Put three samples in each bevel, independent of the aspect ratio.
+    q.set(Math.sign(p.x), Math.sign(p.y), Math.sign(p.z));
+    p.multiply(scale).add(q.multiply(core));
+    q.copy(p).clamp(min, core);
+    p.sub(q).normalize();
+    normal.setXYZ(i, p.x, p.y, p.z);
+    q.addScaledVector(p, radius);
+    position.setXYZ(i, q.x, q.y, q.z);
+  }
+  return geo;
+}
+
 // Box from size + centre, for furniture built in local coordinates.
 function B(parent, size, pos, m, o = {}) {
-  const mesh = new THREE.Mesh(boxGeo(size[0], size[1], size[2], o.tile ?? 1), m);
+  const geo = o.radius ? roundedBox(size, o.radius) : boxGeo(...size, o.tile ?? 1);
+  const mesh = new THREE.Mesh(geo, m);
   mesh.position.set(pos[0], pos[1], pos[2]);
   if (o.rot) mesh.rotation.set(o.rot[0], o.rot[1], o.rot[2]);
   mesh.castShadow = o.cast ?? true;
@@ -173,7 +196,8 @@ function pointLight(parent, color, intensity, pos, shadow) {
   if (shadow) {
     l.castShadow = true;
     l.shadow.mapSize.set(512, 512);
-    l.shadow.bias = -0.003;
+    l.shadow.radius = 2;
+    l.shadow.bias = -0.001;
     l.shadow.normalBias = 0.02;
     l.shadow.camera.near = 0.1;
     l.shadow.camera.far = 14;
@@ -193,10 +217,10 @@ function woodTexture(base, seed, plank = 64) {
         const len = 180 + r() * 320;
         g.fillStyle = shade(base, 0.8 + r() * 0.35);
         g.fillRect(x, y, len, plank);
-        for (let i = 0; i < 16; i++) {
+        for (let i = 0; i < 45; i++) {
           const gy = y + r() * plank, amp = r() * 2.5, ph = r() * 9;
           g.strokeStyle = `rgba(30,15,5,${0.05 + r() * 0.12})`;
-          g.lineWidth = 0.6 + r() * 1.4;
+          g.lineWidth = 0.25 + r() * 0.7;
           g.beginPath();
           g.moveTo(x, gy);
           for (let gx = x; gx <= x + len; gx += 16) g.lineTo(gx, gy + Math.sin(gx * 0.015 + ph) * amp);
@@ -207,7 +231,9 @@ function woodTexture(base, seed, plank = 64) {
         x += len;
       }
       g.fillStyle = 'rgba(20,10,4,.65)';
-      g.fillRect(0, y, w, 2);
+      g.fillRect(0, y, w, 1.3);
+      g.fillStyle = 'rgba(255,225,175,.23)';
+      g.fillRect(0, y + 1.3, w, 1);
     }
   });
 }
@@ -376,60 +402,25 @@ function marbleTexture() {
   });
 }
 
-function streetViewTexture() {
-  return canvasTexture(256, 512, (g, w, h) => {
-    const sky = g.createLinearGradient(0, 0, 0, h * 0.45);
-    sky.addColorStop(0, '#141a3c');
-    sky.addColorStop(1, '#5b4466');
-    g.fillStyle = sky;
-    g.fillRect(0, 0, w, h);
-    const r = rng(31);
-    g.fillStyle = '#2b1a14';
-    g.fillRect(0, h * 0.3, w, h);
-    for (let y = h * 0.34; y < h * 0.95; y += 56) {
-      for (let x = 14; x < w; x += 60) {
-        g.fillStyle = r() < 0.45 ? '#f2b860' : '#151a2c';
-        g.fillRect(x, y, 30, 40);
-      }
-    }
-    const lamp = g.createRadialGradient(w * 0.7, h * 0.55, 2, w * 0.7, h * 0.55, 90);
-    lamp.addColorStop(0, 'rgba(255,220,150,.9)');
-    lamp.addColorStop(1, 'rgba(255,220,150,0)');
-    g.fillStyle = lamp;
-    g.fillRect(0, 0, w, h);
-    g.fillStyle = '#0d1410';
-    for (let i = 0; i < 8; i++) {
-      g.beginPath();
-      g.arc(30 + r() * 80, h * 0.5 + r() * 120, 30 + r() * 30, 0, Math.PI * 2);
-      g.fill();
-    }
-  }, { repeat: false });
+// Sample a section of the same streetscape through each opening.
+function windowView(parent, map, x, y, z, w, h, rotation, center, span) {
+  const view = plane(parent, w, h, [x, y, z], rotation, basic(0xffffff, { map, toneMapped: false }));
+  const uv = view.geometry.attributes.uv;
+  const height = span * map.userData.aspect * h / w;
+  for (let i = 0; i < uv.count; i++) {
+    uv.setXY(i, center + (uv.getX(i) - 0.5) * span, 0.5 + (uv.getY(i) - 0.5) * height);
+  }
 }
 
-function skylineTexture() {
-  return canvasTexture(512, 512, (g, w, h) => {
-    const sky = g.createLinearGradient(0, 0, 0, h);
-    sky.addColorStop(0, '#0e1430');
-    sky.addColorStop(0.7, '#3c3260');
-    sky.addColorStop(1, '#7a4d5c');
-    g.fillStyle = sky;
-    g.fillRect(0, 0, w, h);
-    const r = rng(41);
-    for (let i = 0; i < 26; i++) {
-      const bw = 20 + r() * 50, bh = 80 + r() * 330, x = r() * w;
-      g.fillStyle = `rgb(${12 + r() * 10},${14 + r() * 10},${28 + r() * 14})`;
-      g.fillRect(x, h - bh, bw, bh);
-      for (let wy = h - bh + 8; wy < h; wy += 12) {
-        for (let wx = x + 4; wx < x + bw - 4; wx += 8) {
-          if (r() < 0.3) {
-            g.fillStyle = r() < 0.8 ? '#f3c674' : '#cfe3ff';
-            g.fillRect(wx, wy, 3, 5);
-          }
-        }
-      }
-    }
-  }, { repeat: false });
+function loadMap(name, aspect = 1) {
+  const texture = new THREE.TextureLoader().load('img/' + name + '.webp');
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  texture.userData.aspect = aspect;
+  return texture;
 }
+
+const skyline = loadMap('skyline', 3);
 
 function textCanvas(w, h, bg, draw) {
   return canvasTexture(w, h, (g) => {
@@ -597,35 +588,27 @@ function pegboardTexture() {
   });
 }
 
-function windowLightsTexture(seed, density, warm) {
-  return canvasTexture(128, 128, (g, w, h) => {
-    g.fillStyle = '#000';
-    g.fillRect(0, 0, w, h);
-    const r = rng(seed);
-    for (let y = 6; y < h; y += 16) {
-      for (let x = 6; x < w; x += 16) {
-        if (r() < density) {
-          const v = 0.4 + r() * 0.6;
-          g.fillStyle = r() < warm ? `rgba(255,${190 + r() * 40},${110 + r() * 50},${v})` : `rgba(190,215,255,${v})`;
-          g.fillRect(x, y, 8, 10);
-        }
-      }
-    }
-  });
-}
-
-function skyTexture() {
-  return canvasTexture(16, 512, (g, w, h) => {
-    const s = g.createLinearGradient(0, 0, 0, h);
-    s.addColorStop(0, '#04060f');
-    s.addColorStop(0.3, '#0c1230');
-    s.addColorStop(0.46, '#2a2550');
-    s.addColorStop(0.5, '#7a4b62');
-    s.addColorStop(0.505, '#1a1420');
-    s.addColorStop(1, '#0a0a10');
-    g.fillStyle = s;
-    g.fillRect(0, 0, w, h);
-  }, { repeat: false });
+// Wrap the panorama around the horizon. Above the photo, fade the last
+// row of sky to midnight blue so there is no edge when looking straight up.
+function skylineDome() {
+  const geo = new THREE.SphereGeometry(1900, 128, 80, Math.PI / 2);
+  const { uv } = geo.attributes;
+  const colors = [];
+  for (let i = 0; i < uv.count; i++) {
+    const elevation = (uv.getY(i) - 0.5) * Math.PI;
+    const azimuth = (uv.getX(i) - 0.5) * Math.PI * 2;
+    uv.setXY(i, 0.5 - azimuth / 2.18, 0.28 + elevation / 0.73);
+    const light = 1 - 0.96 * THREE.MathUtils.smoothstep(elevation, 0.47, 1.13);
+    colors.push(light, light, light);
+  }
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  const map = skyline.clone();
+  map.wrapS = THREE.MirroredRepeatWrapping;
+  const sky = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+    map, vertexColors: true, side: THREE.BackSide, fog: false, toneMapped: false, depthWrite: false
+  }));
+  sky.renderOrder = -1;
+  return sky;
 }
 
 function glowTexture() {
@@ -645,13 +628,19 @@ function makeSofa(parent, x, z, rotY, width, fabric, wood) {
   const g = group(parent, x, 0, z, rotY);
   const w = width;
   [[-w / 2 + 0.08, 0.3], [w / 2 - 0.08, 0.3], [-w / 2 + 0.08, -0.32], [w / 2 - 0.08, -0.32]].forEach(([lx, lz]) => B(g, [0.06, 0.14, 0.06], [lx, 0.07, lz], wood));
-  B(g, [w, 0.26, 0.86], [0, 0.27, 0], fabric);
+  B(g, [w, 0.26, 0.86], [0, 0.27, 0], fabric, { radius: 0.045 });
   const n = Math.max(1, Math.round(w / 0.7));
-  for (let i = 0; i < n; i++) B(g, [w / n - 0.03, 0.14, 0.7], [-w / 2 + (i + 0.5) * w / n, 0.47, 0.06], fabric);
-  B(g, [w, 0.6, 0.2], [0, 0.66, -0.34], fabric);
-  for (let i = 0; i < n; i++) B(g, [w / n - 0.05, 0.4, 0.14], [-w / 2 + (i + 0.5) * w / n, 0.72, -0.2], fabric, { rot: [-0.15, 0, 0] });
-  B(g, [0.18, 0.66, 0.86], [-w / 2 - 0.09, 0.4, 0], fabric);
-  B(g, [0.18, 0.66, 0.86], [w / 2 + 0.09, 0.4, 0], fabric);
+  B(g, [w, 0.6, 0.2], [0, 0.66, -0.34], fabric, { radius: 0.075 });
+  for (let i = 0; i < n; i++) {
+    const cx = -w / 2 + (i + 0.5) * w / n;
+    B(g, [w / n - 0.01, 0.16, 0.74], [cx, 0.46, 0.07], fabric, { radius: 0.063 });
+    B(g, [w / n - 0.012, 0.46, 0.19], [cx, 0.74, -0.17], fabric, { radius: 0.085, rot: [-0.18, 0, 0] });
+  }
+  for (const side of [-1, 1]) {
+    const cx = side * (w / 2 + 0.09);
+    B(g, [0.19, 0.57, 0.86], [cx, 0.425, 0], fabric, { radius: 0.06 });
+    cyl(g, 0.12, 0.12, 0.87, [cx, 0.68, 0], fabric, { rot: [Math.PI / 2, 0, 0] });
+  }
   return g;
 }
 
@@ -665,19 +654,27 @@ function makePlant(parent, x, y, z, s, seed) {
   const r = rng(seed);
   cyl(g, 0.2, 0.15, 0.36, [0, 0.18, 0], mat(0x9c5a3a, { rough: 0.9 }));
   cyl(g, 0.185, 0.185, 0.02, [0, 0.35, 0], mat(0x2a1a10));
-  const leaf = mat(0x3f6b3d, { rough: 0.6 });
-  const leaf2 = mat(0x2f5a2e, { rough: 0.6 });
-  const geo = new THREE.SphereGeometry(1, 10, 6);
-  for (let i = 0; i < 26; i++) {
-    const m = new THREE.Mesh(geo, r() < 0.5 ? leaf : leaf2);
-    const a = r() * Math.PI * 2, rad = 0.05 + r() * 0.22, hgt = 0.45 + r() * 0.75;
-    m.position.set(Math.cos(a) * rad, hgt, Math.sin(a) * rad);
-    m.scale.set(0.08, 0.02, 0.17);
-    m.rotation.set(r() * 0.8 - 0.4, a, r() * 0.8 - 0.4);
-    m.castShadow = true;
+  cyl(g, 0.213, 0.21, 0.048, [0, 0.33, 0], mat(0xaa6948));
+  // Each tapered leaf starts at the stem, arches out and curls down at its tip.
+  const geo = new THREE.PlaneGeometry(1, 1, 4, 10);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const t = pos.getY(i) + 0.5;
+    const x = pos.getX(i) * Math.pow(Math.sin(Math.PI * t), 0.7);
+    pos.setXYZ(i, x * 0.18, 0.12 * Math.sin(t * Math.PI) - Math.abs(x) * 0.06, t * 0.41);
+  }
+  geo.computeVertexNormals();
+  const leaves = [0x52783e, 0x265136, 0x386432].map(c => mat(c, { rough: 0.52, side: THREE.DoubleSide }));
+  for (let i = 0; i < 24; i++) {
+    const m = new THREE.Mesh(geo, leaves[i % leaves.length]);
+    const t = i / 24;
+    m.position.y = 0.46 + t * 0.67;
+    m.rotation.set(0.5 - t * 1.45, i * 2.4, r() * 0.4 - 0.2, 'YXZ');
+    m.scale.setScalar(1.12 - t * 0.48 + r() * 0.18);
+    m.castShadow = m.receiveShadow = true;
     g.add(m);
   }
-  cyl(g, 0.012, 0.015, 0.9, [0, 0.75, 0], mat(0x4a3a20));
+  cyl(g, 0.007, 0.018, 0.78, [0, 0.74, 0], mat(0x4a5820));
   return g;
 }
 
@@ -745,7 +742,22 @@ function bookcase(parent, x, z, rotY, width, height, seed, wood) {
       }
     }
   }
-  const books = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat(0xffffff, { rough: 0.75 }), mats.length);
+  const spine = canvasTexture(64, 256, (ctx, w, h) => {
+    const curve = ctx.createLinearGradient(0, 0, w, 0);
+    ['#777', '#fff', '#ddd', '#555'].forEach((c, i) => curve.addColorStop(i / 3, c));
+    ctx.fillStyle = curve;
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#503628';
+    for (const y of [12, 19, 52, 110, 227, 234]) {
+      ctx.fillRect(0, y, w, 5);
+      ctx.fillStyle = '#fff0b8';
+      ctx.fillRect(0, y, w, 2);
+      ctx.fillStyle = '#503628';
+    }
+    ctx.fillStyle = '#ffe6b0';
+    for (const y of [68, 76, 88]) ctx.fillRect(13, y, w - 26, 3);
+  });
+  const books = new THREE.InstancedMesh(new THREE.BoxGeometry(), mat(0xffffff, { map: spine, rough: 0.65 }), mats.length);
   const c = new THREE.Color();
   mats.forEach(([m, col], i) => {
     books.setMatrixAt(i, m);
@@ -795,11 +807,11 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
   }
 
   const T = {
-    oak: woodTexture('#a8743f', 3),
+    oak: woodTexture('#996540', 3, 48),
     walnut: woodTexture('#5a3520', 5, 40),
     stair: woodTexture('#6a3e22', 9, 48),
-    hallPaper: damaskTexture('#6b5236', 'rgba(255,225,180,.10)', 2),
-    parlorPaper: damaskTexture('#4f2433', 'rgba(230,180,140,.12)', 4),
+    hallPaper: damaskTexture('#495545', 'rgba(255,225,180,.075)', 2),
+    parlorPaper: damaskTexture('#603b3b', 'rgba(230,180,140,.08)', 4),
     libraryPaper: damaskTexture('#22382c', 'rgba(210,200,150,.10)', 6),
     studyPaint: paintTexture('#4a6075', 8),
     cream: paintTexture('#e6dcc8', 10),
@@ -808,8 +820,8 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     brick: brickTexture(),
     concrete: noiseTexture('#77736c', 0.25, 12, 256),
     tar: noiseTexture('#34322f', 0.35, 13, 256),
-    street: streetViewTexture(),
-    skyline: skylineTexture(),
+    street: loadMap('brownstone', 1.5),
+    carpet: loadMap('rug'),
     glow: glowTexture()
   };
 
@@ -817,7 +829,7 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     oak: mat(0xffffff, { map: T.oak, rough: 0.45, env: 0.6 }),
     walnut: mat(0xffffff, { map: T.walnut, rough: 0.5, env: 0.5 }),
     stair: mat(0xffffff, { map: T.stair, rough: 0.4, env: 0.6 }),
-    mahogany: mat(0x4a2414, { rough: 0.45, env: 0.6 }),
+    mahogany: mat(0xffe8cf, { map: T.walnut, rough: 0.34, env: 0.8 }),
     hallPaper: mat(0xffffff, { map: T.hallPaper, rough: 0.85 }),
     parlorPaper: mat(0xffffff, { map: T.parlorPaper, rough: 0.85 }),
     libraryPaper: mat(0xffffff, { map: T.libraryPaper, rough: 0.85 }),
@@ -836,9 +848,43 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     tar: mat(0xffffff, { map: T.tar, rough: 1 }),
     velvet: mat(0x6e1d22, { rough: 0.95 }),
     teal: mat(0x2c5a5e, { rough: 0.95 }),
-    leather: mat(0x7a2a1e, { rough: 0.55, env: 0.6 }),
+    leather: mat(0x89412b, { rough: 0.41, env: 0.85 }),
     hidden: new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
   };
+
+  for (const material of [M.oak, M.walnut, M.stair, M.brick, M.concrete]) {
+    material.bumpMap = material.map;
+    material.bumpScale = material === M.brick ? 0.035 : 0.008;
+  }
+
+  // Soft pools under furniture supplement the cached direct-light shadows.
+  const shadow = new THREE.MeshBasicMaterial({
+    map: canvasTexture(64, 64, (ctx) => {
+      const falloff = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+      falloff.addColorStop(0, '#fff');
+      falloff.addColorStop(0.4, '#ffffffbb');
+      falloff.addColorStop(1, '#ffffff00');
+      ctx.fillStyle = falloff;
+      ctx.fillRect(0, 0, 64, 64);
+    }),
+    color: 0x0a0604, transparent: true, depthWrite: false, opacity: 0.53
+  });
+  function contact(g, x, z, w, d, y = 0.015) {
+    const patch = plane(g, w, d, [x, y, z], 0, shadow);
+    patch.rotation.x = -Math.PI / 2;
+    patch.raycast = () => {};
+  }
+
+  function glow(g, x, y, z, size, opacity = 0.3) {
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: T.glow, color: 0xffb861, transparent: true, opacity,
+      depthWrite: false, blending: THREE.AdditiveBlending
+    }));
+    halo.scale.setScalar(size);
+    halo.position.set(x, y, z);
+    halo.raycast = () => {};
+    g.add(halo);
+  }
 
   const areas = {
     main: new THREE.Group(),
@@ -861,7 +907,7 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
   function buildMain(g) {
     const H = 3.6;
 
-    g.add(new THREE.HemisphereLight(0xffe2c0, 0x2a1408, 0.35));
+    g.add(new THREE.HemisphereLight(0xcadfff, 0xb78c71, 0.68));
 
     // floor + ceilings
     slab(g, -7.5, 6.5, -0.06, 0, 0.8, -10.2, M.oak, { tile: 1.2, cast: false });
@@ -905,7 +951,10 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     slab(g, -1.3, -0.5, 0, H, -10.2, -10.0, back);
     slab(g, 0.5, 1.3, 0, H, -10.2, -10.0, back);
     slab(g, -0.5, 0.5, 2.5, H, -10.2, -10.0, back);
-    plane(g, 1.0, 2.5, [0, 1.25, -10.1], 0, basic(0x0c1a26));
+    windowView(g, T.street, 0, 1.25, -10.1, 1, 2.5, 0, 0.29, 0.25);
+    pointLight(g, 0x89baff, 1.8, [0, 1.55, -9.7]);
+    for (const x of [-0.51, 0.51]) B(g, [0.095, 2.6, 0.13], [x, 1.3, -9.98], M.mahogany);
+    B(g, [1.14, 0.11, 0.16], [0, 2.56, -9.98], M.mahogany);
     slab(g, -0.5, 0.5, 1.2, 1.26, -10.1, -10.05, M.mahogany);
     slab(g, -0.03, 0.03, 0, 2.5, -10.1, -10.05, M.mahogany);
 
@@ -941,17 +990,20 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     cyl(sd, 0.03, 0.03, 0.14, [0, 1.05, -0.88], M.brass, { rot: [0, 0, Math.PI / 2] });
 
     // runner
-    const runner = slab(g, -0.88, -0.12, 0, 0.012, 0.25, -9.6, mat(0xffffff, { map: rugTexture('#6e1f1f', '#1f2a44', '#c9a24a', 3), rough: 0.95 }), { cast: false });
+    const runnerMap = T.carpet.clone();
+    runnerMap.wrapT = THREE.MirroredRepeatWrapping;
+    runnerMap.repeat.y = 8;
+    const runner = slab(g, -0.88, -0.12, 0, 0.012, 0.25, -9.6, mat(0xffffff, { map: runnerMap, rough: 0.95 }), { cast: false });
     runner.geometry = new THREE.BoxGeometry(0.76, 0.012, 9.85);
 
     // ---- staircase along the right wall, rising toward -z
     const stairs = new THREE.Group();
     g.add(stairs);
     const RISE = 0.2, RUN = 0.27, N = 18, Z0 = -1.6;
-    const stepMats = [M.cream, M.cream, M.cream, M.cream, M.cream, M.cream];
+
     for (let i = 0; i < N; i++) {
       const zf = Z0 - i * RUN, top = (i + 1) * RISE;
-      slab(stairs, 0.1, 1.1, 0, top, zf, zf - RUN, stepMats);
+      slab(stairs, 0.1, 1.1, 0, top - 0.035, zf, zf - RUN, M.cream);
       slab(stairs, 0.08, 1.1, top - 0.035, top, zf + 0.03, zf - RUN, M.stair, { tile: 0.8 });
     }
     // stringer
@@ -960,9 +1012,14 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     stringer.rotation.x = ang;
     // handrail + balusters + newel
     const railLen = Math.hypot((N - 1) * RUN, (N - 1) * RISE);
-    const rail = B(stairs, [0.07, 0.07, railLen + 0.1], [0.15, 0.2 + 0.92 + (N - 1) * RISE / 2, Z0 - (N - 1) * RUN / 2], M.mahogany);
+    const rail = B(stairs, [0.07, 0.07, railLen + 0.56], [0.15, 0.2 + 0.92 + (N - 1) * RISE / 2, Z0 - (N - 1) * RUN / 2], M.mahogany, { radius: 0.023 });
     rail.rotation.x = ang;
-    const balGeo = new THREE.CylinderGeometry(0.016, 0.02, 1, 10);
+    const balGeo = new THREE.LatheGeometry([
+      [0.027, -0.5], [0.027, -0.37], [0.033, -0.36], [0.033, -0.34],
+      [0.018, -0.32], [0.035, -0.26], [0.032, -0.21], [0.014, -0.08],
+      [0.014, 0.05], [0.024, 0.08], [0.024, 0.11], [0.014, 0.13],
+      [0.021, 0.34], [0.029, 0.36], [0.024, 0.39], [0.024, 0.53]
+    ].map(([r, y]) => new THREE.Vector2(r, y)), 12);
     for (let i = 0; i < N; i++) {
       const top = (i + 1) * RISE;
       for (let k = 0; k < 2; k++) {
@@ -978,14 +1035,19 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     }
     B(stairs, [0.16, 1.2, 0.16], [0.15, 0.6, -1.45], M.mahogany);
     B(stairs, [0.2, 0.06, 0.2], [0.15, 1.23, -1.45], M.mahogany);
+    for (const y of [0.08, 0.16, 0.95, 1.14]) {
+      B(stairs, [0.19, 0.04, 0.19], [0.15, y, -1.45], M.mahogany, { radius: 0.008 });
+    }
+    cyl(stairs, 0.083, 0.088, 0.025, [0.15, 1.27, -1.45], M.brass);
     const knob = new THREE.Mesh(new THREE.SphereGeometry(0.08, 16, 12), M.mahogany);
     knob.position.set(0.15, 1.32, -1.45);
     stairs.add(knob);
     stairs.traverse((o) => { if (o.isMesh) { o.userData.room = 'projects'; } });
 
     // stairwell above the opening
-    slab(g, -0.1, 0.1, H, 7.2, -2.6, -6.6, M.hallPaper);
-    slab(g, -0.1, 1.1, H, 7.2, -6.6, -6.8, M.hallPaper);
+    slab(g, -0.1, 0.1, H + 0.15, 7.2, -2.6, -6.6, M.hallPaper);
+    slab(g, 0.03, 0.12, H - 0.06, H + 0.16, -2.6, -6.6, M.white, { cast: false });
+    slab(g, -0.1, 1.1, H + 0.15, 7.2, -6.6, -6.8, M.hallPaper);
     slab(g, -0.1, 1.1, 7.2, 7.3, -2.6, -6.8, M.ceiling, { cast: false });
     pointLight(g, 0xffc98a, 2.5, [0.6, 6.6, -5.2]);
 
@@ -1010,11 +1072,13 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     });
 
     // hall lanterns
-    [[-0.5, -1.4, true], [-0.5, -8.4, false]].forEach(([x, z, sh]) => {
+    [[-0.5, -1.4, true], [-0.5, -4.8, false], [-0.5, -8.4, false]].forEach(([x, z, sh]) => {
       cyl(g, 0.008, 0.008, 0.5, [x, H - 0.25, z], M.iron, { cast: false });
       cyl(g, 0.11, 0.08, 0.32, [x, H - 0.66, z], new THREE.MeshStandardMaterial({ color: 0xffe6b0, emissive: 0xffc070, emissiveIntensity: 1.4, transparent: true, opacity: 0.9 }), { cast: false });
       cyl(g, 0.13, 0.13, 0.04, [x, H - 0.5, z], M.brass, { cast: false });
-      pointLight(g, 0xffc27a, 5, [x, H - 0.85, z], sh);
+      cyl(g, 0.092, 0.054, 0.045, [x, H - 0.84, z], M.brass, { cast: false });
+      glow(g, x, H - 0.67, z + 0.12, 1.1);
+      pointLight(g, 0xffd29c, sh ? 5 : 3.4, [x, H - 0.85, z], sh);
     });
     cyl(g, 0.22, 0.22, 0.03, [-0.5, H - 0.015, -1.4], M.white, { cast: false });
 
@@ -1027,6 +1091,10 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     makePlant(ct, -0.3, 0.84, 0.2, 0.45, 5);
     makePlant(g, -0.75, 0, -9.6, 0.9, 9);
 
+    const print = skyline.clone();
+    print.repeat.x = 0.24;
+    print.offset.x = 0.20;
+    makeFrame(g, [-1.06, 1.95, -0.68], Math.PI / 2, 0.76, 1.02, mat(0xffffff, { map: print }), M.gold);
     // stair-wall art
     makeFrame(g, [1.08, 2.4, -2.9], -Math.PI / 2, 0.55, 0.45, mat(0xffffff, { map: paintingTexture(1) }), M.gold);
     makeFrame(g, [1.08, 3.2, -4.4], -Math.PI / 2, 0.6, 0.5, mat(0xffffff, { map: paintingTexture(2) }), M.gold);
@@ -1059,10 +1127,26 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     slab(g, -6.9, -6.84, 0.95, 1.3, -2.8, -2.0, M.marble);
     slab(g, -6.96, -6.7, 1.3, 1.38, -3.28, -1.52, M.marble);
     slab(g, -6.9, -6.35, 0, 0.03, -3.15, -1.65, mat(0x2a2624, { rough: 0.3, env: 0.8 }));
+    // Projecting pilasters, mantel trim and a cast-iron fire basket.
+    for (const z of [-2.965, -1.835]) {
+      B(g, [0.09, 1.14, 0.21], [-6.82, 0.62, z], M.marble);
+      for (const y of [0.085, 1.16]) B(g, [0.16, 0.13, 0.28], [-6.82, y, z], M.marble);
+    }
+    B(g, [0.18, 0.05, 1.64], [-6.81, 1.265, -2.4], M.marble);
+    B(g, [0.1, 0.045, 0.78], [-6.935, 0.12, -2.4], M.iron);
+    for (let i = -3; i <= 3; i++) {
+      B(g, [0.025, 0.24, 0.022], [-6.90, 0.14, -2.4 + i * 0.11], M.iron, { rot: [0, 0, -0.25] });
+    }
     // fire
     cyl(g, 0.05, 0.05, 0.6, [-7.05, 0.1, -2.4], mat(0x2a160c), { rot: [Math.PI / 2, 0, 0.2] });
     cyl(g, 0.045, 0.045, 0.55, [-7.1, 0.15, -2.4], mat(0x2a160c), { rot: [Math.PI / 2, 0.4, 0] });
-    const flameGeo = new THREE.ConeGeometry(1, 1, 14, 1, true);
+    const flameGeo = new THREE.LatheGeometry([
+      [0.3, -0.5], [0.85, -0.42], [1, -0.28], [0.8, -0.1], [0.36, 0.12], [0.18, 0.32], [0, 0.5]
+    ].map(([r, y]) => new THREE.Vector2(r, y)), 12);
+    const flamePos = flameGeo.attributes.position;
+    for (let i = 0; i < flamePos.count; i++) {
+      flamePos.setZ(i, flamePos.getZ(i) + 0.34 * Math.sin(7 * flamePos.getY(i)));
+    }
     [[0xff7a1a, 0.16, 0.5, -2.5], [0xffa437, 0.13, 0.42, -2.3], [0xffd36b, 0.08, 0.28, -2.42], [0xff8a2a, 0.1, 0.34, -2.62], [0xffb347, 0.09, 0.3, -2.18]].forEach(([c, r, h, z], i) => {
       const f = new THREE.Mesh(flameGeo, new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
       f.position.set(-7.06, 0.18 + h / 2, z);
@@ -1090,7 +1174,7 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     [-5.55, -3.05].forEach((cx) => {
       slab(g, cx - 0.55, cx + 0.55, 0, 0.55, 0.6, 0.8, front);
       slab(g, cx - 0.55, cx + 0.55, 3.1, H, 0.6, 0.8, front);
-      plane(g, 1.1, 2.55, [cx, 1.825, 0.72], Math.PI, basic(0xffffff, { map: T.street }));
+      windowView(g, T.street, cx, 1.825, 0.72, 1.1, 2.55, Math.PI, cx < -4 ? 0.46 : 0.17, 0.28);
       slab(g, cx - 0.03, cx + 0.03, 0.55, 3.1, 0.64, 0.68, M.white);
       slab(g, cx - 0.55, cx + 0.55, 1.8, 1.86, 0.64, 0.68, M.white);
       slab(g, cx - 0.65, cx + 0.65, 0.5, 0.56, 0.5, 0.7, M.white);
@@ -1110,7 +1194,7 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     slab(g, -7.3, -1.3, H - 0.16, H, 0.46, 0.6, M.white, { cast: false });
 
     // rug, sofa, armchairs, coffee table
-    const rug = slab(g, -6.3, -2.4, 0, 0.012, -0.8, -4.4, mat(0xffffff, { map: rugTexture('#7a2a2a', '#20263d', '#d1a95a', 8), rough: 0.95 }), { cast: false });
+    const rug = slab(g, -6.3, -2.4, 0, 0.012, -0.8, -4.4, mat(0xffffff, { map: T.carpet, rough: 0.95 }), { cast: false });
     rug.geometry = new THREE.BoxGeometry(3.9, 0.012, 3.6);
     rug.rotation.y = Math.PI / 2;
     makeSofa(g, -4.4, -5.05, 0, 2.0, M.teal, M.walnut);
@@ -1121,10 +1205,22 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     [[-0.5, -0.25], [0.5, -0.25], [-0.5, 0.25], [0.5, 0.25]].forEach(([x, z]) => B(tbl, [0.05, 0.42, 0.05], [x, 0.21, z], M.walnut));
     B(tbl, [0.32, 0.05, 0.24], [-0.2, 0.49, 0.05], mat(0x2d5b8a, { rough: 0.6 }));
     B(tbl, [0.28, 0.04, 0.22], [-0.21, 0.535, 0.05], mat(0x8a2f2f, { rough: 0.6 }), { rot: [0, 0.2, 0] });
-    cyl(tbl, 0.06, 0.05, 0.1, [0.25, 0.52, -0.05], M.white);
+    cyl(tbl, 0.06, 0.05, 0.1, [0.25, 0.52, -0.05], M.white, { open: true });
+    cyl(tbl, 0.058, 0.058, 0.003, [0.25, 0.56, -0.05], M.black);
+    const handle = new THREE.Mesh(new THREE.TorusGeometry(0.032, 0.008, 8, 16), M.white);
+    handle.rotation.y = Math.PI / 2;
+    handle.position.set(0.25, 0.52, -0.117);
+    tbl.add(handle);
     makePlant(g, -6.85, 0, -5.15, 1.6, 2);
     makePlant(g, -1.75, 0, 0.2, 1.1, 4);
 
+    contact(g, -4.4, -2.6, 2.1, 1.3);
+    contact(g, -4.4, -5.05, 3.5, 1.65);
+    contact(g, -3, -0.6, 1.65, 1.6);
+    contact(g, -5.8, -0.6, 1.65, 1.6);
+    contact(g, -6.8, -5.15, 1.35, 1.35);
+    pointLight(g, 0x8fbfff, 4, [-4.7, 2.0, 0.2]);
+    glow(g, -6.75, 0.39, -2.4, 1.6, 0.53);
     // side table + lamp by the sofa
     const st = group(g, -2.85, 0, -5.2);
     B(st, [0.45, 0.04, 0.45], [0, 0.6, 0], M.walnut);
@@ -1189,6 +1285,9 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     cyl(g, 0.015, 0.015, 1.5, [-4.6, 0.77, -8.3], M.brass);
     makeLampShade(g, [-4.6, 1.6, -8.3], 0.14, 0.24, 0.28, 0xf3e1b8);
     pointLight(g, 0xffc983, 5, [-4.6, 1.45, -8.3], true);
+    contact(g, -4.8, -7.3, 1.8, 1.7);
+    contact(g, -4.6, -8.3, 0.95, 0.95);
+    glow(g, -4.5, 1.59, -8.23, 1.35);
     const globe = new THREE.Mesh(new THREE.SphereGeometry(0.22, 24, 16), mat(0x5d7f8f, { rough: 0.4, env: 0.8 }));
     globe.position.set(-6.3, 1.02, -6.35);
     g.add(globe);
@@ -1212,7 +1311,7 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     slab(g, 5.1, 6.5, 0, H, -10.2, -10.0, paint);
     slab(g, 3.9, 5.1, 0, 0.9, -10.2, -10.0, paint);
     slab(g, 3.9, 5.1, 2.8, H, -10.2, -10.0, paint);
-    plane(g, 1.2, 1.9, [4.5, 1.85, -10.1], 0, basic(0xffffff, { map: T.skyline }));
+    windowView(g, skyline, 4.5, 1.85, -10.1, 1.2, 1.9, 0, 0.32, 0.21);
     slab(g, 4.47, 4.53, 0.9, 2.8, -10.08, -10.04, M.white);
     slab(g, 3.9, 5.1, 1.82, 1.88, -10.08, -10.04, M.white);
     slab(g, 3.8, 5.2, 0.86, 0.92, -10.1, -9.92, M.white);
@@ -1246,8 +1345,8 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     // office chair
     const oc = group(g, 5.05, 0, -8.6, -Math.PI / 2 + 0.25);
     const fabric = mat(0x1f2a36, { rough: 0.85 });
-    B(oc, [0.5, 0.08, 0.48], [0, 0.48, 0], fabric);
-    B(oc, [0.46, 0.6, 0.07], [0, 0.85, 0.24], fabric, { rot: [-0.12, 0, 0] });
+    B(oc, [0.5, 0.08, 0.48], [0, 0.48, 0], fabric, { radius: 0.035 });
+    B(oc, [0.46, 0.6, 0.07], [0, 0.85, 0.24], fabric, { radius: 0.034, rot: [-0.12, 0, 0] });
     cyl(oc, 0.025, 0.025, 0.36, [0, 0.27, 0], M.iron);
     for (let i = 0; i < 5; i++) {
       const a = (i / 5) * Math.PI * 2;
@@ -1270,6 +1369,15 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     rug.geometry = new THREE.BoxGeometry(1.9, 0.012, 2.8);
     rug.rotation.y = Math.PI / 2;
 
+    contact(g, 5.05, -8.6, 1.35, 1.35);
+    contact(g, 5.88, -8.7, 1.6, 2.5);
+    // Floating shelf above the monitor, with brass brackets and stacked books.
+    B(dk, [1.7, 0.048, 0.25], [0, 1.94, -0.22], M.walnut);
+    for (const x of [-0.6, 0.6]) B(dk, [0.026, 0.25, 0.026], [x, 1.82, -0.23], M.brass, { rot: [0.8, 0, 0] });
+    makePlant(dk, 0.55, 1.965, -0.22, 0.55, 18);
+    for (let i = 0; i < 4; i++) {
+      B(dk, [0.34 - i * 0.025, 0.05, 0.22], [-0.48, 1.989 + i * 0.05, -0.215], [M.leather, M.teal, M.cream, M.velvet][i], { rot: [0, Math.sin(i) * 0.15, 0] });
+    }
     // ceiling pendant
     cyl(g, 0.006, 0.006, 0.7, [3.8, H - 0.35, -8.7], M.iron, { cast: false });
     cyl(g, 0.05, 0.25, 0.18, [3.8, H - 0.79, -8.7], mat(0x1d1d1f, { rough: 0.4, metal: 0.5, side: THREE.DoubleSide }), { open: true, cast: false });
@@ -1281,7 +1389,7 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
 
   function buildBasement(g) {
     const H = 2.7;
-    g.add(new THREE.HemisphereLight(0xffe0b8, 0x1a120a, 0.3));
+    g.add(new THREE.HemisphereLight(0xb4cfff, 0x93654b, 0.62));
     slab(g, -3.2, 3.2, -0.1, 0, 0.4, -7.2, M.concrete, { tile: 2, cast: false });
     slab(g, -3.2, -3.0, 0, H, 0.4, -7.2, M.brick, { tile: 1.2 });
     slab(g, 3.0, 3.2, 0, H, 0.4, -7.2, M.brick, { tile: 1.2 });
@@ -1326,6 +1434,26 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     B(cb, [2.2, 1.4, 0.04], [0, 0, 0], mat(0x6b4422, { rough: 0.6 }));
     plane(cb, 2.08, 1.3, [0, 0, 0.022], 0, mat(0xffffff, { map: chalkboardTexture(), rough: 0.95, env: 0.1 }));
     B(cb, [2.0, 0.04, 0.08], [0, -0.7, 0.05], mat(0x6b4422));
+
+    // A task light grazes the blackboard and the brick behind the workbench.
+    B(cb, [1.35, 0.065, 0.14], [0, 0.8, 0.14], M.iron);
+    B(cb, [1.28, 0.022, 0.07], [0, 0.76, 0.17], basic(0xffe3b0));
+    pointLight(g, 0xffe3bd, 1.8, [1.25, 2.25, -6.42]);
+    for (const x of [2.62, 2.76]) {
+      cyl(g, 0.023, 0.023, 2.5, [x, 1.25, -6.93], M.iron);
+      for (const y of [0.27, 1.7, 2.35]) cyl(g, 0.034, 0.034, 0.055, [x, y, -6.93], M.brass);
+    }
+    const stool = group(g, 0.42, 0, -5.73);
+    cyl(stool, 0.2, 0.2, 0.055, [0, 0.64, 0], M.walnut);
+    for (const x of [-0.14, 0.14]) {
+      for (const z of [-0.14, 0.14]) cyl(stool, 0.016, 0.014, 0.63, [x, 0.31, z], M.iron, { rot: [-z, 0, x] });
+    }
+    const footrest = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.012, 8, 24), M.iron);
+    footrest.rotation.x = Math.PI / 2;
+    footrest.position.y = 0.22;
+    stool.add(footrest);
+    contact(g, 0.42, -5.73, 0.95, 0.8);
+    contact(g, -1.45, -6.5, 4, 1.65);
 
     // server rack with blinking LEDs
     const rk = group(g, 2.6, 0, -3.6, -Math.PI / 2);
@@ -1373,6 +1501,7 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     // bare bulb
     cyl(g, 0.004, 0.004, 0.55, [0.1, H - 0.28, -3.8], M.iron, { cast: false });
     bulb(g, [0.1, H - 0.62, -3.8], 0.045, 0xfff0c8);
+    glow(g, 0.1, H - 0.62, -3.75, 0.9, 0.54);
     pointLight(g, 0xffd59a, 6, [0.1, H - 0.72, -3.8], true);
     pointLight(g, 0xffc27a, 1.2, [-1.3, 1.8, -6.0]);
   }
@@ -1380,26 +1509,24 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
   // ---------------------------------------------------------------- roof
 
   function buildRoof(g) {
-    const sky = new THREE.Mesh(new THREE.SphereGeometry(1900, 32, 16), new THREE.MeshBasicMaterial({ map: skyTexture(), side: THREE.BackSide, fog: false, depthWrite: false }));
-    sky.renderOrder = -1;
-    g.add(sky);
+    g.add(skylineDome());
 
     const r = rng(101);
     const starPos = [];
-    for (let i = 0; i < 1600; i++) {
-      const a = r() * Math.PI * 2, e = 0.08 + Math.pow(r(), 0.7) * 1.45;
+    for (let i = 0; i < 650; i++) {
+      const a = r() * Math.PI * 2, e = 0.42 + Math.pow(r(), 0.7) * 1.12;
       starPos.push(Math.cos(a) * Math.cos(e) * 1800, Math.sin(e) * 1800, Math.sin(a) * Math.cos(e) * 1800);
     }
     const starGeo = new THREE.BufferGeometry();
     starGeo.setAttribute('position', new THREE.Float32BufferAttribute(starPos, 3));
     g.add(new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xffffff, size: 1.4, sizeAttenuation: false, fog: false, transparent: true, opacity: 0.85 })));
 
-    const moonDir = V(-0.45, 0.32, -1).normalize();
+    const moonDir = V(0.21, 0.425, -1).normalize();
     const moon = new THREE.Mesh(new THREE.SphereGeometry(30, 24, 16), new THREE.MeshBasicMaterial({ color: 0xf6efd9, fog: false, toneMapped: false }));
     moon.position.copy(moonDir).multiplyScalar(1700);
     g.add(moon);
     const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: T.glow, color: 0xbfd0ff, transparent: true, opacity: 0.5, fog: false, depthWrite: false, blending: THREE.AdditiveBlending }));
-    halo.scale.setScalar(380);
+    halo.scale.setScalar(270);
     halo.position.copy(moon.position);
     g.add(halo);
 
@@ -1465,6 +1592,8 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
         if (k > 0 && k < n) {
           const bm = new THREE.Mesh(bulbGeo, new THREE.MeshBasicMaterial({ color: 0xffd27a, toneMapped: false }));
           bm.position.set(p.x, p.y - 0.06, p.z);
+          cyl(g, 0.012, 0.018, 0.042, [p.x, p.y - 0.018, p.z], M.iron, { cast: false, seg: 8 });
+          glow(g, bm.position.x, bm.position.y, bm.position.z, 0.45, 0.42);
           bm.userData = { phase: r() * 10 };
           g.add(bm);
           animated.bulbs.push(bm);
@@ -1481,7 +1610,11 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     [[-1.7, -1.6, 0.25], [0.3, -1.6, -0.25]].forEach(([x, z, rot]) => {
       const c = group(g, x, 0.08, z, Math.PI + rot);
       B(c, [0.7, 0.05, 0.6], [0, 0.35, 0], wood, { rot: [-0.12, 0, 0] });
-      B(c, [0.7, 0.75, 0.05], [0, 0.7, -0.38], wood, { rot: [-0.35, 0, 0] });
+      for (let j = -3; j <= 3; j++) {
+        B(c, [0.092, 0.8 - j * j * 0.012, 0.045], [j * 0.1, 0.7 - j * j * 0.006, -0.38], wood, { rot: [-0.35, 0, 0], radius: 0.012 });
+      }
+      B(c, [0.76, 0.08, 0.04], [0, 0.78, -0.446], wood);
+      contact(g, x, z, 1.8, 1.8, 0.083);
       [-0.38, 0.38].forEach((sx) => {
         B(c, [0.1, 0.03, 0.75], [sx, 0.55, 0.05], wood);
         B(c, [0.05, 0.55, 0.05], [sx, 0.27, 0.32], wood);
@@ -1505,37 +1638,6 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
       B(g, [0.9, 0.45, 0.45], [x, 0.225, z], mat(0x7a4a32));
       makePlant(g, x, 0.3, z, 1.0 + (i % 2) * 0.3, 40 + i);
     });
-
-    // the city
-    const winMats = [
-      [windowLightsTexture(1, 0.35, 0.85), 1.0],
-      [windowLightsTexture(2, 0.18, 0.7), 1.0],
-      [windowLightsTexture(3, 0.55, 0.5), 1.2]
-    ].map(([tex]) => mat(0x14161f, { rough: 0.9, emissive: 0xffffff, emissiveMap: tex, ei: 1.2, map: null, env: 0.2 }));
-    const roofTop = mat(0x111219, { rough: 1 });
-    const cr = rng(303);
-    let placed = 0;
-    while (placed < 230) {
-      // Brooklyn rowhouses all around, Manhattan's towers far off to the north (-z).
-      const manhattan = placed < 70;
-      const a = manhattan ? -Math.PI / 2 + (cr() - 0.5) * 1.3 : cr() * Math.PI * 2;
-      const dist = manhattan ? 1000 + cr() * 450 : 18 + Math.pow(cr(), 0.9) * 300;
-      const x = Math.cos(a) * dist, z = Math.sin(a) * dist;
-      const hgt = manhattan ? 50 + Math.pow(cr(), 2.4) * 280 : 6 + cr() * (dist < 80 ? 9 : 22);
-      const w = (8 + cr() * 14) * (manhattan ? 2.2 : 1), d = (8 + cr() * 14) * (manhattan ? 2.2 : 1);
-      const wm = winMats[Math.floor(cr() * 3)];
-      const geo = boxGeo(w, hgt, d, manhattan ? 14 : 6, manhattan ? 14 : 6);
-      const bm = new THREE.Mesh(geo, [wm, wm, roofTop, roofTop, wm, wm]);
-      bm.position.set(x, hgt / 2 - 14, z);
-      g.add(bm);
-      if (manhattan && hgt > 220) {
-        const tip = new THREE.Mesh(new THREE.SphereGeometry(4, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff3030, toneMapped: false }));
-        tip.position.set(x, hgt - 13, z);
-        g.add(tip);
-      }
-      placed++;
-    }
-    g.userData.fog = new THREE.FogExp2(0x241c38, 0.0007);
   }
 
   // ---------------------------------------------------------------- camera
@@ -1547,7 +1649,6 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
   function setArea(area) {
     cam.area = area;
     Object.entries(areas).forEach(([k, g]) => { g.visible = k === area; });
-    scene.fog = area === 'roof' ? areas.roof.userData.fog : null;
     scene.background.setHex(area === 'roof' ? 0x0a0a14 : 0x07080d);
     renderer.shadowMap.needsUpdate = true;
   }
@@ -1734,8 +1835,10 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
   function updateHotspots() {
     const show = cam.room === null && !walk && cam.area === 'main';
     hotspotLayer.classList.toggle('is-visible', show);
+    if (hotspotLayer.inert === show) hotspotLayer.inert = !show;
     if (!show) return;
     const w = canvas.clientWidth, h = canvas.clientHeight;
+    const placed = [];
     HOTSPOTS.forEach((hs, i) => {
       proj.copy(hs.at).project(camera);
       const el = hotspotEls[i];
@@ -1743,9 +1846,19 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
       el.classList.toggle('is-off', off);
       el.tabIndex = off ? -1 : 0;
       if (!off) {
-        // keep the whole label on screen
-        const x = THREE.MathUtils.clamp(((proj.x + 1) / 2) * w, 22, Math.max(22, w - el.offsetWidth - 4));
-        const y = THREE.MathUtils.clamp(((1 - proj.y) / 2) * h, 70, h - 90);
+        // Keep the whole label on screen and stagger nearby projections.
+        const width = el.offsetWidth, height = el.offsetHeight;
+        const x = THREE.MathUtils.clamp(((proj.x + 1) / 2) * w, 22, Math.max(22, w - width - 4));
+        const anchor = THREE.MathUtils.clamp(((1 - proj.y) / 2) * h, 80, h - 90);
+        const y = [0, 1, -1, 2, -2, 3, -3].map(k => anchor + k * (height + 8))
+          .find(top => top >= 70 && top <= h - 70 && !placed.some(p =>
+            x < p.right + 8 && x + width + 8 > p.x && Math.abs(top - p.y) < height + 6));
+        if (y === undefined) {
+          el.classList.add('is-off');
+          el.tabIndex = -1;
+          return;
+        }
+        placed.push({ x, y, right: x + width });
         el.style.transform = `translate(${x}px, ${y}px)`;
       }
     });
@@ -1774,7 +1887,7 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     }
 
     // gentle breathing sway so the view never feels frozen
-    const sway = walk ? 0 : 1;
+    const sway = walk || reducedMotion.matches ? 0 : 1;
     cam.yaw += (drag.yaw + Math.sin(t * 0.35) * 0.01 * sway - cam.yaw) * 0.12;
     cam.pitch += (drag.pitch + Math.sin(t * 0.5) * 0.006 * sway - cam.pitch) * 0.12;
 
@@ -1790,7 +1903,8 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
         const { h, r, phase } = f.userData;
         const n = Math.sin(t * 9 + phase) * 0.5 + Math.sin(t * 13.7 + phase * 2) * 0.3;
         f.scale.set(r * (1 + n * 0.1), h * (1 + n * 0.22), r * (1 - n * 0.1));
-        f.position.y = 0.18 + f.scale.y / 2;
+        f.position.y = 0.14 + f.scale.y / 2;
+        f.rotation.y = phase + n * 0.65;
       });
       animated.fireLight.intensity = 3.0 + Math.sin(t * 11) * 0.5 + Math.sin(t * 17.3) * 0.4;
     } else if (cam.area === 'basement') {
@@ -1802,8 +1916,8 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
       animated.bulbs.forEach((b) => b.material.color.setRGB(1, 0.82, 0.48).multiplyScalar(0.85 + Math.sin(t * 1.3 + b.userData.phase) * 0.15));
     }
 
-    updateHotspots();
     renderer.render(scene, camera);
+    updateHotspots();
   }
 
   function loop(now) {
