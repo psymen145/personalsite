@@ -56,8 +56,25 @@
     </header>
 
     <div class="stage">
-      <canvas id="house-canvas" tabindex="-1" aria-label="First-person view of the front hall. Drag to look around; use the room buttons to walk into a room."></canvas>
+      <canvas id="house-canvas" tabindex="-1" aria-label="Walk with WASD or the arrow keys. Drag to look around. Press E to read the current room’s résumé section, or H to return to the hall."></canvas>
       <div class="hotspots" id="hotspots"></div>
+      <div id="walk-controls" hidden>
+        <div id="walk-pad" aria-hidden="true">
+          <svg viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M44 15l6-6 6 6 M44 85l6 6 6-6 M15 44l-6 6 6 6 M85 44l6 6-6 6"/>
+          </svg>
+          <span></span>
+        </div>
+        <button type="button" id="hall-return" aria-keyshortcuts="H" title="Return to the hall (H)" hidden>
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+            <path d="M1.5 6H10a4 4 0 0 1 0 8H7M5 2.5 1.5 6 5 9.5"/>
+          </svg>
+          Hall
+        </button>
+        <button type="button" id="room-action" aria-keyshortcuts="E" hidden>
+          <kbd aria-hidden="true">E</kbd><span></span><span aria-hidden="true">→</span>
+        </button>
+      </div>
       <p class="loading" id="loading">Turning on the lights…</p>
     </div>
 
@@ -69,7 +86,7 @@
       <button type="button" data-go="projects">Rooftop</button>
     </nav>
 
-    <p class="inside-hint is-hidden" id="inside-hint">Drag to look around · click a doorway to walk in</p>
+    <p class="inside-hint is-hidden" id="inside-hint"><span class="keys-hint">Walk with <kbd>WASD</kbd> or arrow keys · Drag to look around</span><span class="touch-hint">Move with the joystick · Swipe to look around</span></p>
 
     <!-- ============ ROOM PANEL ============ -->
     <aside id="panel" class="panel" aria-label="Room details">

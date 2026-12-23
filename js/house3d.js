@@ -4,6 +4,7 @@
 
 import * as THREE from '../vendor/three/three.module.min.js';
 
+import { STAIRS, elevation, move, onStairs, passage, roomAt } from './floorplan.js';
 import { turned, tube, cornice, medallion, pendant, tuftedBack, drape, pleats, cushion, handSaw, portraitFrame } from './interior.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -14,7 +15,7 @@ const BASEMENT_Y = -20;
 const ROOF_Y = 30;
 
 // Where the camera stands in each room, and what it looks at.
-const HOME = { p: V(-0.45, 1.65, 0.3), l: V(-0.25, 1.5, -10) };
+const HOME = { p: V(-0.45, 1.65, 0.3), l: V(-0.45, 1.5, -10) };
 const VIEWS = {
   about:      { area: 'main', p: V(-1.74, 1.52, -1.97), l: V(-7.3, 1.42, -2.58) },
   education:  { area: 'main', p: V(-1.89, 1.47, -6.78), l: V(-7.3, 1.39, -8.36) },
@@ -736,7 +737,7 @@ function bookcase(parent, x, z, rotY, width, height, seed, wood, brass) {
 
 // ------------------------------------------------------------------ house
 
-export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
+export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect, onResume, onMove }) {
   try { await document.fonts.ready; } catch (e) { /* fonts are a nicety */ }
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -994,7 +995,7 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     const stairs = new THREE.Group();
     g.add(stairs);
     const runnerCloth = mat(0xf7ebd5, { map: T.floral, rough: 0.95 });
-    const RISE = 0.2, RUN = 0.27, N = 18, Z0 = -1.6;
+    const { rise: RISE, run: RUN, count: N, start: Z0 } = STAIRS;
 
     for (let i = 0; i < N; i++) {
       const zf = Z0 - i * RUN, top = (i + 1) * RISE;
@@ -1057,6 +1058,15 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     slab(g, 0.03, 0.12, H - 0.06, H + 0.16, -2.6, -6.6, M.white, { cast: false });
     slab(g, -0.1, 1.1, H + 0.15, 7.2, -6.6, -6.8, M.hallPaper);
     slab(g, -0.1, 1.1, 7.2, 7.3, -2.6, -6.8, M.ceiling, { cast: false });
+    // Close the upper stairwell when looking back down the stairs. Match
+    // the green door on the roof so the two ends are easy to recognize.
+    slab(g, -0.1, 1.1, H + 0.15, 7.2, -2.46, -2.6, M.hallPaper);
+    B(g, [0.98, 2.23, 0.11], [0.6, H + 1.115, -6.54], M.walnut);
+    B(g, [0.84, 2.12, 0.07], [0.6, H + 1.06, -6.46], M.sage);
+    windowView(g, skyline, 0.6, H + 1.52, -6.42, 0.57, 0.72, 0, 0.5, 0.15);
+    for (const x of [0.3, 0.6, 0.9]) B(g, [0.025, 0.75, 0.04], [x, H + 1.52, -6.41], M.walnut);
+    for (const y of [1.15, 1.52, 1.89]) B(g, [0.62, 0.025, 0.04], [0.6, H + y, -6.41], M.walnut);
+    cyl(g, 0.045, 0.04, 0.085, [0.93, H + 1, -6.39], M.brass, { rot: [Math.PI / 2, 0, 0] });
     pointLight(g, 0xffc98a, 2.5, [0.6, 6.6, -5.2]);
 
     // door under the stairs, down to the workshop
@@ -1594,6 +1604,13 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     }
     pointLight(g, 0x6aff9a, 0.25, [2.2, 1.2, -3.6]);
 
+    // The return door is behind the visitor on arrival from the hall.
+    B(g, [1.04, 2.25, 0.09], [0, 1.12, 0.35], M.walnut);
+    B(g, [0.91, 2.14, 0.06], [0, 1.07, 0.29], M.sage);
+    for (const height of [0.54, 1.56]) B(g, [0.7, 0.77, 0.04], [0, height, 0.25], M.sage);
+    cyl(g, 0.04, 0.04, 0.09, [0.36, 1.02, 0.2], M.brass, { rot: [Math.PI / 2, 0, 0] });
+    pointLight(g, 0xffd59a, 1.8, [0, 2.17, -0.38]);
+
     // bike on the wall
     const bike = group(g, -2.85, 1.2, -3.4, Math.PI / 2);
     const tire = mat(0x151515, { rough: 0.8 });
@@ -1798,10 +1815,6 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     });
   }
 
-  function reverse(w) {
-    return { p: w.p.slice().reverse(), l: w.l.slice().reverse() };
-  }
-
   function wait(ms) {
     return new Promise((r) => setTimeout(r, ms));
   }
@@ -1842,51 +1855,222 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
 
   async function goRoom(id, opts = {}) {
     const view = VIEWS[id];
-    if (cam.room === id) return;
+    const here = roomAt(cam.area, cam.p) === id;
+    clearInput();
+    cam.room = 'walking';
     hideHotspots();
-    if (opts.instant) {
-      setArea(view.area);
-      place(view);
-    } else if (cam.room === null && cam.area === 'main') {
-      cam.room = 'walking';
-      const w = WALKS[id];
-      if (id === 'skills') {
-        swingDoor(doors.basement, -1.45, 900);
+    updateControls();
+    if (!here) {
+      if (opts.instant) {
+        setArea(view.area);
+        place(view);
+      } else if (atEntrance) {
+        const w = WALKS[id];
+        if (id === 'skills') swingDoor(doors.basement, -1.45, 900);
+        await walkTo(w.p, w.l);
+        if (view.area !== 'main') await cutTo(view.area, view);
+      } else {
+        // The scripted paths all start at the front door. Never run one
+        // from an arbitrary position, which would cut through the walls.
+        await cutTo(view.area, view);
       }
-      await walkTo(w.p, w.l);
-      if (view.area !== 'main') await cutTo(view.area, view);
-    } else {
-      await cutTo(view.area, view);
     }
+    atEntrance = false;
     cam.room = id;
   }
 
-  async function goHome(opts = {}) {
-    const from = cam.room;
-    if (from === null) return;
-    if (opts.instant || !from || from === 'walking') {
-      setArea('main');
-      place(HOME);
-    } else if (VIEWS[from].area === 'main') {
-      cam.room = 'walking';
-      const w = reverse(WALKS[from]);
-      await walkTo(w.p, w.l, { bob: 0.5 });
-    } else {
-      cam.room = 'walking';
-      await cutTo('main', HOME);
-    }
+  function resume() {
     cam.room = null;
+    updateControls();
+  }
+
+  function goHome() {
+    clearInput();
+    setArea('main');
+    place(HOME);
+    atEntrance = true;
+    resume();
+  }
+
+  // ---------------------------------------------------------------- free walking
+
+  const navButtons = document.querySelectorAll('[data-go]');
+  const controls = document.getElementById('walk-controls');
+  const pad = document.getElementById('walk-pad');
+  const thumb = pad.querySelector('span');
+  const hall = document.getElementById('hall-return');
+  const action = document.getElementById('room-action');
+  const actionText = action.querySelector('span');
+  const actions = {
+    about: 'About me', education: 'Education', experience: 'Experience',
+    skills: 'Skills', projects: 'Projects', basement: 'Down to workshop',
+    upstairs: 'Up to hall', downstairs: 'Down to hall', roof: 'Up to rooftop'
+  };
+  const landings = {
+    roof: { area: 'roof', p: V(-0.4, ROOF_Y + 1.65, 2.85), l: V(-0.4, ROOF_Y + 1.9, -8) },
+    basement: { area: 'basement', p: V(0, BASEMENT_Y + 1.55, -0.6), l: V(0, BASEMENT_Y + 1.4, -7) },
+    upstairs: { area: 'main', p: V(-0.37, 1.65, -5.4), l: V(-0.48, 1.5, -9) },
+    downstairs: { area: 'main', p: V(0.65, 4.35, -5.25), l: V(0.65, 4.26, 0.1) }
+  };
+
+  const keys = new Set();
+  const stick = { pointer: null, right: 0, forward: 0 };
+  const drag = { yaw: 0, pitch: 0, pointer: null, moved: false, x: 0, y: 0 };
+  let activeAction = null;
+  let lastFrame = 0;
+  let atEntrance = true;
+
+  function updateControls() {
+    const enabled = running && cam.room === null;
+    if (controls.hidden === enabled) controls.hidden = !enabled;
+    if (!enabled) return;
+    if (hall.hidden !== atEntrance) hall.hidden = atEntrance;
+    const { x, z } = cam.p;
+    let next = roomAt(cam.area, cam.p);
+    if (cam.area === 'main') {
+      if (onStairs(cam.p) && Math.cos(cam.yaw) * (cam.p.z - cam.l.z) > 0) next = 'roof';
+      else if (x > -0.85 && x < 0 && Math.abs(z + 5.4) < 0.57) next = 'basement';
+    } else if (cam.area === 'basement' && z > -0.45 && Math.abs(x) < 0.65) {
+      next = 'upstairs';
+    } else if (cam.area === 'roof' && z > 2.95 && Math.abs(x + 0.4) < 0.65) {
+      next = 'downstairs';
+    }
+    if (activeAction === next) return;
+    activeAction = next;
+    action.hidden = !next;
+    actionText.textContent = actions[next] || '';
+    navButtons.forEach(b => b.classList.toggle('is-near', b.dataset.go === next));
+  }
+
+  function centerStick() {
+    stick.pointer = null;
+    stick.right = stick.forward = 0;
+    thumb.style.transform = '';
+  }
+
+  function clearInput() {
+    keys.clear();
+    centerStick();
+    drag.pointer = null;
+    setHovered(null);
+    canvas.style.cursor = 'grab';
+  }
+
+  // The roof and cellar are separate scene groups. The stair flight itself
+  // is walkable in both directions, with a short cut at the upper landing.
+  function crossTo(destination) {
+    const view = landings[destination];
+    clearInput();
+    setArea(view.area);
+    place(view);
+    if (destination === 'downstairs') drag.pitch = cam.pitch = -0.46;
+    atEntrance = false;
+    if (!reducedMotion.matches) canvas.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 320 });
+    updateControls();
+  }
+
+  function activate() {
+    if (cam.room !== null || !activeAction) return;
+    if (landings[activeAction]) crossTo(activeAction);
+    else onSelect(activeAction);
+  }
+
+  function resetPosition() {
+    if (cam.room !== null) return;
+    goHome();
+    canvas.focus({ preventScroll: true });
+  }
+  hall.addEventListener('click', resetPosition);
+  action.addEventListener('click', activate);
+
+  const down = key => Number(keys.has(key));
+  function advance(dt) {
+    const turn = down('ArrowLeft') - down('ArrowRight');
+    const forward = down('KeyW') + down('ArrowUp') - down('KeyS') - down('ArrowDown') + stick.forward;
+    const right = down('KeyD') - down('KeyA') + stick.right;
+    drag.yaw += turn * 1.85 * dt;
+    const length = Math.hypot(forward, right);
+    if (!length) return;
+
+    // Project the heading onto the floor so looking up never changes speed.
+    const heading = Math.atan2(cam.l.x - cam.p.x, cam.p.z - cam.l.z) - cam.yaw;
+    const climbing = cam.area === 'main' && onStairs(cam.p);
+    const pace = climbing ? 1.42 : 2.12;
+    const step = pace * dt / Math.max(1, length);
+    const dx = (Math.sin(heading) * forward + Math.cos(heading) * right) * step;
+    const dz = (-Math.cos(heading) * forward + Math.sin(heading) * right) * step;
+    const { x, y, z } = cam.p;
+    move(cam.area, cam.p, dx, dz);
+    const destination = passage(cam.area, cam.p, dx, dz);
+    if (destination) return crossTo(destination);
+    if (climbing && !onStairs(cam.p)) drag.pitch = 0;
+    const ground = areas[cam.area].position.y;
+    const eye = cam.area === 'basement' ? 1.55 : 1.65;
+    const target = ground + eye + elevation(cam.area, cam.p);
+    cam.p.y += (target - y) * (1 - Math.exp(-18 * dt));
+    cam.l.x += cam.p.x - x;
+    cam.l.y += cam.p.y - y;
+    cam.l.z += cam.p.z - z;
+    if (atEntrance && cam.p.distanceToSquared(HOME.p) > 0.015) {
+      atEntrance = false;
+      setHovered(null);
+    }
   }
 
   // ---------------------------------------------------------------- input
 
-  const drag = { yaw: 0, pitch: 0, down: false, moved: false, x: 0, y: 0 };
+  const motionKeys = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+  window.addEventListener('keydown', e => {
+    if (!running || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented ||
+        e.target.matches?.('input, textarea, select, [contenteditable]')) return;
+    if (cam.room === 'walking' || e.repeat) return;
+    if (cam.room !== null) {
+      // Let readers use the arrows to scroll the résumé. WASD resumes the tour.
+      if (!['KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(e.code)) return;
+      onResume();
+    }
+    if (motionKeys.includes(e.code)) {
+      e.preventDefault();
+      keys.add(e.code);
+      onMove();
+    } else if (e.code === 'KeyE') activate();
+    else if (e.code === 'KeyH') resetPosition();
+  });
+  window.addEventListener('keyup', e => keys.delete(e.code));
+  window.addEventListener('blur', clearInput);
+  document.addEventListener('visibilitychange', clearInput);
+
+  function steer(e) {
+    if (stick.pointer !== e.pointerId) return;
+    const rect = pad.getBoundingClientRect();
+    const x = e.clientX - rect.left - rect.width / 2;
+    const y = e.clientY - rect.top - rect.height / 2;
+    const distance = Math.hypot(x, y);
+    const limit = rect.width * 0.31;
+    const scale = distance < 4 ? 0 : 1 / Math.max(distance, limit);
+    stick.right = x * scale;
+    stick.forward = -y * scale;
+    thumb.style.transform = `translate(${stick.right * limit}px, ${-stick.forward * limit}px)`;
+  }
+  pad.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || stick.pointer !== null) return;
+    e.preventDefault();
+    onMove();
+    stick.pointer = e.pointerId;
+    pad.setPointerCapture(e.pointerId);
+    steer(e);
+  });
+  pad.addEventListener('pointermove', steer);
+  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    pad.addEventListener(event, e => { if (stick.pointer === e.pointerId) centerStick(); });
+  }
+
   const raycaster = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
   let hovered = null;
 
   function pick(clientX, clientY) {
-    if (cam.room !== null || walk) return null;
+    if (cam.room !== null || !atEntrance) return null;
     const rect = canvas.getBoundingClientRect();
     ndc.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
     raycaster.setFromCamera(ndc, camera);
@@ -1903,23 +2087,24 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
   }
 
   canvas.addEventListener('pointerdown', (e) => {
-    drag.down = true;
+    if (drag.pointer !== null || e.button !== 0 || cam.room === 'walking') return;
+    drag.pointer = e.pointerId;
     drag.moved = false;
     drag.x = e.clientX;
     drag.y = e.clientY;
     canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener('pointermove', (e) => {
-    if (drag.down) {
+    if (drag.pointer === e.pointerId) {
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
       if (!drag.moved && Math.hypot(dx, dy) > 6) {
         drag.moved = true;
         canvas.style.cursor = 'grabbing';
       }
       if (drag.moved) {
-        const lim = cam.room === null ? 1.5 : 0.9;
-        drag.yaw = THREE.MathUtils.clamp(drag.yaw + dx * 0.0045, -lim, lim);
-        drag.pitch = THREE.MathUtils.clamp(drag.pitch + dy * 0.0035, -0.6, 0.6);
+        const sensitivity = e.pointerType === 'touch' ? 0.008 : 0.0045;
+        drag.yaw += dx * sensitivity;
+        drag.pitch = THREE.MathUtils.clamp(drag.pitch + dy * sensitivity * 0.8, -1.15, 1.15);
         drag.x = e.clientX;
         drag.y = e.clientY;
       }
@@ -1928,8 +2113,8 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     }
   });
   const release = (e) => {
-    if (!drag.down) return;
-    drag.down = false;
+    if (drag.pointer !== e.pointerId) return;
+    drag.pointer = null;
     canvas.style.cursor = hovered ? 'pointer' : 'grab';
     if (!drag.moved && e.type === 'pointerup') {
       const id = pick(e.clientX, e.clientY);
@@ -1938,6 +2123,7 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
   };
   canvas.addEventListener('pointerup', release);
   canvas.addEventListener('pointercancel', release);
+  canvas.addEventListener('lostpointercapture', release);
 
   // ---------------------------------------------------------------- hotspots
 
@@ -1961,7 +2147,7 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
 
   const proj = new THREE.Vector3();
   function updateHotspots() {
-    const show = cam.room === null && !walk && cam.area === 'main';
+    const show = cam.room === null && atEntrance;
     hotspotLayer.classList.toggle('is-visible', show);
     if (hotspotLayer.inert === show) hotspotLayer.inert = !show;
     if (!show) return;
@@ -1997,6 +2183,12 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
   const look = new THREE.Vector3();
   function tick(now) {
     const t = now / 1000;
+    const dt = Math.min(0.1, Math.max(0, (now - lastFrame) / 1000));
+    lastFrame = now;
+    if (cam.room === null) {
+      advance(dt);
+      updateControls();
+    }
     let bob = 0;
 
     if (walk) {
@@ -2016,8 +2208,9 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
 
     // gentle breathing sway so the view never feels frozen
     const sway = walk || reducedMotion.matches ? 0 : 1;
-    cam.yaw += (drag.yaw + Math.sin(t * 0.35) * 0.01 * sway - cam.yaw) * 0.12;
-    cam.pitch += (drag.pitch + Math.sin(t * 0.5) * 0.006 * sway - cam.pitch) * 0.12;
+    const easing = 1 - Math.exp(-16 * dt);
+    cam.yaw += (drag.yaw + Math.sin(t * 0.35) * 0.01 * sway - cam.yaw) * easing;
+    cam.pitch += (drag.pitch + Math.sin(t * 0.5) * 0.006 * sway - cam.pitch) * easing;
 
     camera.position.copy(cam.p);
     camera.position.y += bob;
@@ -2074,10 +2267,17 @@ export async function createHouse({ canvas, hotspotLayer, fadeEl, onSelect }) {
     start() {
       if (running) return;
       running = true;
+      lastFrame = performance.now();
+      updateControls();
       resize();
       requestAnimationFrame(loop);
     },
-    stop() { running = false; },
+    stop() {
+      running = false;
+      clearInput();
+      updateControls();
+    },
+    resume,
     goRoom,
     goHome,
     get room() { return cam.room; }
