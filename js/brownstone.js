@@ -46,7 +46,9 @@ var houseReady = import('./house3d.js')
       canvas: canvas,
       hotspotLayer: document.getElementById('hotspots'),
       fadeEl: fade,
-      onSelect: function (id) { go(id); }
+      onSelect: function (id) { go(id); },
+      onResume: function () { go('inside'); },
+      onMove: hideHint
     });
   })
   .then(function (h) {
@@ -86,7 +88,7 @@ async function enterHouse(instant) {
   }
   await houseReady;
   if (house) {
-    await house.goHome({ instant: true });
+    house.goHome();
     house.start();
   }
   body.setAttribute('data-scene', 'inside');
@@ -94,7 +96,10 @@ async function enterHouse(instant) {
   await wait(120);
   fade.classList.remove('is-on');
   body.classList.remove('entering');
-  if (house && !parseHash().room) showHint();
+  if (house && !parseHash().room) {
+    canvas.focus({ preventScroll: true });
+    showHint();
+  }
 }
 
 async function leaveHouse() {
@@ -109,7 +114,7 @@ async function leaveHouse() {
   fade.classList.remove('is-on');
   if (house) {
     house.stop();
-    await house.goHome({ instant: true });
+    house.goHome();
   }
   door.focus({ preventScroll: true });
 }
@@ -142,11 +147,11 @@ async function openRoom(id) {
   setTimeout(function () { heading.focus({ preventScroll: true }); }, 50);
 }
 
-async function closeRoom() {
+function closeRoom() {
   if (!current) return;
   current = null;
   closePanel();
-  if (house) await house.goHome({ instant: reduceMotion });
+  if (house) house.resume();
   canvas.focus({ preventScroll: true });
 }
 
@@ -158,7 +163,7 @@ async function route(opts) {
   }
   if (scene === 'street') await enterHouse(opts && opts.instant);
   if (want.room) await openRoom(want.room);
-  else await closeRoom();
+  else closeRoom();
 }
 
 // Serialise transitions so rapid clicks never interleave animations.

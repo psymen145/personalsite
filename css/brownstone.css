@@ -582,3 +582,88 @@ body.panel-open .inside-hint { opacity: 0; }
     transition-duration: .01ms !important;
   }
 }
+
+/* Free walking. Keep the joystick clear of the résumé shortcuts. */
+#walk-controls {
+  --pad: clamp(88px, 12vmin, 112px);
+  --edge: clamp(14px, 3vmin, 32px);
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+#walk-controls > * {
+  position: absolute;
+  bottom: 74px;
+  pointer-events: auto;
+  color: var(--paper);
+  background: rgba(25, 18, 14, .68);
+  border: 1px solid rgba(255, 225, 169, .48);
+  border-radius: 999px;
+  backdrop-filter: blur(6px);
+  box-shadow: 0 3px 15px #100a0626;
+}
+#walk-pad {
+  left: var(--edge);
+  width: var(--pad);
+  height: var(--pad);
+  touch-action: none;
+  cursor: grab;
+  background: rgba(27, 20, 15, .45);
+  color: var(--glow);
+}
+#walk-pad:active { cursor: grabbing; }
+#walk-pad svg { width: 100%; pointer-events: none; }
+#walk-pad span {
+  position: absolute;
+  inset: 31%;
+  border-radius: 50%;
+  background: radial-gradient(circle at 45% 32%, #fff1cd, #d5ad67);
+  box-shadow: 0 2px 8px #180a0559, inset 0 0 0 1px #fff6de82;
+  pointer-events: none;
+}
+#walk-controls button:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 9px 14px;
+  font-size: 14px;
+  white-space: nowrap;
+}
+#hall-return { right: var(--edge); }
+#walk-controls #room-action {
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--glow);
+  color: var(--ink);
+  font-weight: 600;
+}
+#walk-controls button:hover { filter: brightness(1.12); }
+#inside kbd {
+  font: 600 12px var(--sans);
+  letter-spacing: .06em;
+  border: 1px solid currentColor;
+  border-radius: 5px;
+  padding: 1px 5px;
+}
+.touch-hint { display: none; }
+@media (any-pointer: coarse), (max-width: 600px) {
+  .touch-hint { display: inline; }
+  .keys-hint, #room-action kbd { display: none; }
+  #walk-controls { --pad: clamp(92px, 26vw, 118px); }
+}
+@media (max-width: 480px) {
+  #walk-controls #room-action { bottom: auto; top: 64px; }
+  .inside-hint { font-size: 13px; }
+}
+@media (max-height: 500px) {
+  #walk-controls { --pad: 82px; }
+  .inside-hint { top: 50px; font-size: 12px; }
+}
+body:not(.panel-open) .room-nav button.is-near {
+  border-color: var(--glow);
+  color: var(--glow);
+  background: #251911ed;
+}
